@@ -12,10 +12,12 @@ The editable [draw.io workbook](diagrams/vllm-aidp-completed-architecture.drawio
 
 ## Getting started
 
+This branch sets up an existing customer VCN, five new private subnets, and private browser access over OCI Bastion. Start with the [private deployment guide](docs/PRIVATE_DEPLOYMENT.md) for the VCN and CIDR inputs and the Grafana/Streamlit tunnel.
+
 Prerequisites include an OCI profile, approved IAM access, Terraform, Python, SSH tooling, an imported compatible Ubuntu GPU image and confirmed regional GPU capacity. See the [deployment guide](docs/DEPLOYMENT.md) for exact requirements and approval steps.
 
 ```bash
-git clone https://github.com/ibuchh/oci-aidp-rag-reference.git
+git clone --branch private-deployment https://github.com/ibuchh/oci-aidp-rag-reference.git
 cd oci-aidp-rag-reference
 python3 scripts/verify-release.py
 ./setup.sh --profile CUSTOMER_POC
@@ -61,4 +63,4 @@ Terraform provisions the infrastructure and policies. The pinned provider does n
 
 **Automated whole-stack cleanup is available through `destroy.sh --include-runtime`.** It previews the runtime and infrastructure scope, verifies a private local source/config/state backup, removes owned AIDP/RAG resources, schedules the recorded inference secret for deletion and then destroys infrastructure. Additional workspaces require explicit selection by key. Remote data exports and final retention checks remain separate; see [CLEANUP.md](docs/CLEANUP.md). The manual cleanup alternative remains available, including RAG-only removal.
 
-The baseline is one GPU VM and one monitoring VM, synthetic data, Qwen3-8B, public authenticated HTTPS for Streamlit/Grafana and private model HTTPS. The optional RAG extension demonstrates synthetic document retrieval through a separate AIDP agent; Streamlit remains a direct model client. It has no HA inference replica, corporate SSO or validated customer-data SQL/RAG rollout. The GPU certificate initially lasts 30 days and needs coordinated trust renewal. Customer network policy must approve the public web/sslip.io/ACME design before apply. Review a different access design before deployment if that design is unsuitable.
+The baseline is one GPU VM and one monitoring VM, synthetic data, Qwen3-8B, Bastion-only authenticated browser access and private model HTTPS. The optional RAG extension demonstrates synthetic document retrieval through a separate AIDP agent; Streamlit remains a direct model client. It has no HA inference replica, corporate SSO or validated customer-data SQL/RAG rollout. The GPU certificate initially lasts 30 days and needs coordinated trust renewal. Customer network policy must approve the Bastion access and private egress paths before apply.

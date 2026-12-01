@@ -1,0 +1,44 @@
+# Existing VCN and private browser access
+
+This branch uses the selected OCI API-key profile and region to discover a customer VCN. It creates five private subnets for the GPU, monitoring and apps, model storage, Bastion target, and AIDP workspace plus Lakehouse. It creates a dedicated OCI Bastion. Shared VCNs, route tables and gateways belong to the network team. Terraform receives their OCIDs as inputs.
+
+Use a fresh deployment name and this checkout’s own state. Changing an existing deployment from a managed VCN to a customer VCN is a migration. Review its data retention and rebuild separately.
+
+## Inputs
+
+- OCI API-key profile, subscribed region and workload compartment. The selected profile needs permission to inspect the network compartment, list the VCN and its subnets and use the approved network resources. Network permissions also cover the VCN's OCI DNS resolver and private view used by the AIDP inference zone.
+- Existing VCN name or OCID and its owner compartment. By default setup lists available VCNs in the workload compartment. Use `--network-compartment-id` to list VCNs in a shared network compartment, or provide `--vcn-id` to retrieve an exact VCN. Setup never chooses the first result automatically.
+- Five network-team-approved IPv4 subnet CIDRs. Use /24 per role for the baseline. Setup checks containment, overlap between requested CIDRs, and overlap with visible subnets in the VCN owner and workload compartments. The network team must also check any subnets in other compartments, connected routes and expected AIDP address usage.
+- Existing private route table OCID for each subnet. The same table may be used for multiple roles if approved. Setup checks VCN ownership and rejects a direct internet gateway next hop. Confirm the approved egress for OCI APIs, Ubuntu packages, pinned container images, Python dependencies, and model weights. The stack creates no NAT, service, or internet gateway in this mode. Proxies or private mirrors may require separate bootstrap configuration if they replace direct outbound access.
+- Customer-compatible GPU image, one A10.2 VM of capacity, an SSH key pair and the operator's public SSH egress IPv4 `/32` for the Bastion allowlist. Every browser operator needs an authorized OCI identity for Bastion and access to the monitoring SSH account. Use a provisioned key for each operator as required by the customer's access policy.
+- The current AIDP setup expects the OCI VCN plus Internet DNS resolver and an unused `inference.lab` zone in that VCN’s default private view. Confirm these before applying. Review private DNS integration separately for a custom resolver or an existing conflicting zone.
+
+## Generate and review configuration
+
+```bash
+./setup.sh --profile CUSTOMER_POC --region CUSTOMER_REGION --name customer-private
+python3 scripts/poc.py preflight
+./deploy.sh
+```
+
+Replace the sample profile, region and name. If the shared VCN is outside the workload compartment, add `--network-compartment-id` or `--vcn-id` to setup. The wizard records those approved values in the `private_network` section of the generated config. Preflight uses read-only OCI calls. The deploy preview creates local plans. Dependent plans become available as prerequisite output is created.
+
+Review the plans for five private subnets, no public instance IPs, no new VCN or gateways, and no changes to shared route tables. Follow the [deployment guide](DEPLOYMENT.md) for apply and private AIDP workspace, AI Compute, agent, and RAG steps. The [cleanup guide](CLEANUP.md) governs removal of the new resources.
+
+## Open Grafana and Streamlit
+
+```bash
+python3 scripts/open-private-apps.py --config poc-config.json
+```
+
+Keep this terminal open and visit **http://localhost:3000** for Grafana and **http://localhost:8502** for Streamlit. The helper creates a short-lived OCI Bastion session to the monitoring VM on TCP 22, verifies the monitoring VM’s host key, and forwards both browser ports over that encrypted SSH connection. The app listeners bind to VM loopback. The browser speaks HTTP locally, while SSH encrypts the connection from the workstation to the VM. The VM needs no public IP, inbound web ports, public DNS, or ACME certificate. A corporate private HTTPS URL or end-to-end browser TLS would use a separate approved DNS and certificate configuration.
+
+Both apps require login. Deployment records the private login files under `deployments/NAME/states/.pocctl/` on the deployment workstation. Share credentials only via the customer's approved secret handling. Press Ctrl+C when done. The helper closes the forwards and deletes the temporary Bastion session.
+
+## Validate
+
+- Grafana loads through the tunnel and displays current inference, GPU and host data.
+- Streamlit requires authentication and gets a successful response from private vLLM.
+- The monitoring VM has only a private IP. Browser listeners are unavailable through the VM's private VNIC.
+- The private AIDP agent and native RAG pass the acceptance cases in [VALIDATION.md](VALIDATION.md).
+- Teardown removes the deployed subnets and Bastion after their dependencies and retains the shared VCN, gateways, route tables and network-team DNS resources.

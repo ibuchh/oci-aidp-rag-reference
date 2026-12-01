@@ -548,5 +548,24 @@
     ],
     "cloud_mutations_executed": false,
     "verified_utc": "2026-11-12T15:41:11.538481+00:00"
+  },
+  "private_deployment_branch": {
+    "verified_utc": "2026-12-01T19:33:29.632451+00:00",
+    "status": "PASS_LOCAL",
+    "python_tests": {
+      "controller": 171,
+      "streamlit": 28,
+      "aidp": 35,
+      "rag": 19
+    },
+    "terraform_mock_tests": 10,
+    "cloud_resources_created": false,
+    "checks": [
+      "Existing VCN discovery input validation and collision checks",
+      "Private Terraform subnet and monitoring plans without any new gateways in existing-VCN mode",
+      "Legacy Terraform plan paths for managed networking and public monitoring",
+      "Bash syntax, Python compilation, Terraform formatting, and locked-provider validation"
+    ],
+    "pending": "Rehearse the private branch in an approved OCI compartment and verify live Bastion browser access, AIDP, RAG and teardown."
   }
 }

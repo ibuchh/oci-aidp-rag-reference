@@ -17,6 +17,7 @@ import sys
 import tempfile
 
 from terraform_progress import STREAM_COMMANDS, aidp_progress, run_terraform
+import private_network
 
 from inference_stack import InferenceStack, PocError, DEFAULTS, REQUIRED, private_json, load_config, managed, state, guard_plan
 
@@ -131,11 +132,16 @@ def configure(args):
     cfg['monitoring_image_id'] = cpu['id']
     cfg['ssh_private_key_path'] = wizard.ask('Existing SSH private key path', cfg['ssh_private_key_path'])
     cfg['admin_cidr'] = wizard.ask('Public OCI SSH egress address (confirm with your network if needed)', validate=wizard.admin_network)
-    cfg['vcn_cidr'] = wizard.ask('New VCN CIDR (verify VPN/peering ranges too)', cfg['vcn_cidr'], wizard.private_network)
-    network = ipaddress.ip_network(cfg['vcn_cidr'])
-    for vcn in api.get('network', 'vcn', 'list', '--compartment-id', cfg['compartment_id'], '--all'):
-        if vcn['lifecycle-state'] != 'TERMINATED' and any(network.overlaps(ipaddress.ip_network(n)) for n in vcn.get('cidr-blocks') or [vcn['cidr-block']]):
-            raise PocError('Proposed VCN overlaps another VCN in the target compartment.')
+    if cfg.get('private_network') is not None:
+        cfg['private_network'] = private_network.discover(
+            wizard, api, cfg, network_compartment=getattr(args, 'network_compartment', None),
+            vcn_id=getattr(args, 'vcn_id', None))
+    else:
+        cfg['vcn_cidr'] = wizard.ask('New VCN CIDR (verify VPN/peering ranges too)', cfg['vcn_cidr'], wizard.private_network)
+        network = ipaddress.ip_network(cfg['vcn_cidr'])
+        for vcn in api.get('network', 'vcn', 'list', '--compartment-id', cfg['compartment_id'], '--all'):
+            if vcn['lifecycle-state'] != 'TERMINATED' and any(network.overlaps(ipaddress.ip_network(n)) for n in vcn.get('cidr-blocks') or [vcn['cidr-block']]):
+                raise PocError('Proposed VCN overlaps another VCN in the target compartment.')
     cfg['streamlit_username'] = wizard.ask('Streamlit HTTPS username', cfg['streamlit_username'])
     args.config.parent.mkdir(parents=True, exist_ok=True)
     # Validate before publishing. No credentials are embedded in this JSON.
@@ -163,20 +169,29 @@ def stage_vars(cfg, stage):
         dhcp = oci(cfg,'network','dhcp-options','get','--dhcp-id',subnet['dhcp-options-id'])
         if not any(o.get('type')=='DomainNameServer' and o.get('server-type')=='VcnLocalPlusInternet' for o in dhcp.get('options',[])):
             raise PocError('The shared subnet must use the OCI Internet and VCN resolver. Review custom DNS requirements before preparing AIDP.')
-        net = ipaddress.ip_network(cfg['vcn_cidr'])
-        cidr = str(ipaddress.ip_network((int(net.network_address)+36*256,24)))
-        existing = oci(cfg,'network','subnet','list','--compartment-id',cfg['compartment_id'],'--vcn-id',shared['vcn_id'],'--all')
+        private = cfg.get('private_network')
+        if private:
+            cidr = private['subnet_cidrs']['workspace']
+            if shared['vcn_id'] != private['vcn_id']:
+                raise PocError('The selected VCN differs from the deployed network state.')
+            route_table = private['route_table_ids']['workspace']
+        else:
+            net = ipaddress.ip_network(cfg['vcn_cidr'])
+            cidr = str(ipaddress.ip_network((int(net.network_address)+36*256,24)))
+            route_table = subnet['route-table-id']
+        existing = oci(cfg,'network','subnet','list','--compartment-id',cfg['compartment_id'],'--vcn-id',shared['vcn_id'],'--all',expect_data=False) or []
         own = state(Path(cfg['state_directory'])/stage/'terraform.tfstate').get('outputs',{}).get('workspace_subnet_id',{}).get('value')
         if any(s['id'] != own and s['lifecycle-state'] != 'TERMINATED' and ipaddress.ip_network(s['cidr-block']).overlaps(ipaddress.ip_network(cidr)) for s in existing):
             raise PocError('AIDP subnet overlaps another subnet.')
-        return dict(common, vcn_id=shared['vcn_id'], private_route_table_id=subnet['route-table-id'],
+        return dict(common, vcn_id=shared['vcn_id'], private_route_table_id=route_table,
                     dhcp_options_id=subnet['dhcp-options-id'], inference_private_ip=gpu['private_ip'],
                     vcn_dns_ip='169.254.169.254', workspace_cidr=cidr,
                     gpu_https_nsg_id=monitoring['gpu_metrics_nsg_id'])
     foundation = output(cfg,'aidp-foundation')
     if stage == 'aidp-dns':
         vcn = output(cfg, 'shared')['vcn_id']
-        resolvers = oci(cfg, 'dns', 'resolver', 'list', '--compartment-id', cfg['compartment_id'], '--scope', 'PRIVATE')
+        network_compartment = (cfg.get('private_network') or {}).get('vcn_compartment_id', cfg['compartment_id'])
+        resolvers = oci(cfg, 'dns', 'resolver', 'list', '--compartment-id', network_compartment, '--scope', 'PRIVATE', '--all')
         matches = [r for r in resolvers if r['attached-vcn-id'] == vcn]
         if len(matches) != 1:
             raise PocError('Cannot uniquely identify the POC VCN DNS resolver.')
@@ -301,6 +316,25 @@ def destroy_infrastructure(cfg, args, *, apply, after_aidp=None):
     inference(cfg,apply=apply,destroy=True,args=args)
 
 
+def verify_private_network(cfg):
+    states = Path(cfg['state_directory'])
+    shared = state(states/'shared'/'terraform.tfstate')
+    existing_vcn = shared.get('outputs', {}).get('vcn_id', {}).get('value')
+    if existing_vcn and existing_vcn != cfg['private_network']['vcn_id']:
+        raise PocError('The selected VCN differs from this workspace’s Terraform state.')
+    if any(r['type']=='oci_core_vcn' for r in managed(shared)):
+        raise PocError('Private mode requires fresh state. Existing Terraform-managed VCN detected.')
+    owned = {
+        instance['attributes']['id']
+        for stage in ('shared', 'monitoring', 'aidp-foundation')
+        for resource in managed(state(states/stage/'terraform.tfstate'))
+        if resource['type'] == 'oci_core_subnet'
+        for instance in resource['instances']
+    }
+    private_network.verify(cfg['private_network'], lambda *args: oci(cfg, *args, expect_data=args[2] != 'list') or [],
+                           [cfg['compartment_id']], owned=owned)
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action',choices=['configure','preflight','deploy','plan','apply','status','runtime-bundle','publish-key','destroy'])
@@ -349,6 +383,8 @@ def main(argv=None):
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise PocError('Another operation is running for this POC.') from None
         target_check(cfg)
+        if cfg.get('private_network') and args.action in ('preflight', 'deploy', 'plan', 'apply'):
+            verify_private_network(cfg)
         if args.action=='preflight':
             spec=importlib.util.spec_from_file_location('wizard',ROOT/'scripts/discovery.py')
             wizard=importlib.util.module_from_spec(spec);spec.loader.exec_module(wizard)

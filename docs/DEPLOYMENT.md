@@ -6,6 +6,8 @@ Run the phases below in your own OCI tenancy. No demonstration account/profile, 
 
 The default POC name `vllm-aidp-poc` produces workspace `vllm-aidp-poc-private`, AI Compute `vllm_aidp_poc_ai_compute` and agent `vllm_aidp_poc_agent`. A different name produces corresponding derived names. The optional RAG phase adds schema `vllm_aidp_poc_rag`, volume `synthetic_documents`, KB `aster_knowledge_base` and agent `vllm_aidp_poc_rag_agent`, reusing the baseline workspace, AI Compute, private inference and AIDP-associated Lakehouse.
 
+For the `private-deployment` branch, first read the [private deployment guide](PRIVATE_DEPLOYMENT.md). It replaces the new-VCN and public browser access instructions below. The inference, Lakehouse, AIDP and RAG stages use the same deployment commands.
+
 ## Preconditions / Prerequisites
 
 - A supported Mac or Linux workstation, Python 3.12 or later, OpenSSH, OpenSSL and Terraform 1.7 or later below 2.0. Native Windows is not supported by the POSIX locking/SSH controller; use a compatible Linux environment if appropriate.
@@ -13,9 +15,9 @@ The default POC name `vllm-aidp-poc` produces workspace `vllm-aidp-poc-private`,
 - An existing customer compartment and subscribed region with current A10.2 capacity, adequate GPU/network/storage limits and availability of AIDP/Lakehouse/AI Compute. Shape offering is not a capacity reservation.
 - A compatible, sanitized GPU image. Read [GPU_IMAGE_REQUIREMENTS.md](GPU_IMAGE_REQUIREMENTS.md). The source package does not install a replacement GPU driver or supply an image.
 - An approved API profile and deployment permissions, including policy creation or an IAM administrator for the staged route in [IAM.md](IAM.md).
-- Approval for public monitoring/Streamlit TCP 80/443, sslip.io DNS, ACME certificates, external package/container/model downloads and the selected model. Private inference remains private.
+- For legacy public mode only, approval for monitoring/Streamlit TCP 80/443, sslip.io DNS, ACME certificates, external package/container/model downloads and the selected model. Private inference remains private.
 - An SSH key pair and the actual public SSH egress IPv4 `/32` for Bastion. Setup also accepts `0.0.0.0/0`, which allows any IPv4 source to reach the Bastion access boundary; SSH authentication and temporary sessions still apply. A browser IP lookup does not prove SSH uses the same egress.
-- A non-overlapping private `/16`, checked against connected VPN/peering networks. Confirm sizing/cost internally before applying paid resources.
+- For legacy new-VCN mode only, a non-overlapping private `/16`, checked against connected VPN/peering networks. Confirm sizing/cost internally before applying paid resources.
 
 ## Procedure
 
@@ -103,7 +105,7 @@ Review each plan and enter its exact requested confirmation. Terraform prints fi
 
 A slow AIDP operation can remain in provisioning or feature enablement after Terraform returns. Check the actual work request and AI-feature state rather than starting a duplicate deployment. If a separate administrator creates policies, use [IAM.md](IAM.md)'s staged sequence instead, then continue at step 6.
 
-The command provisions shared network/FSS, monitoring and GPU resources, configures and validates hosts, provisions the AIDP subnet/Vault/key/ADMIN secret, service policies, private Lakehouse and AIDP, and installs public Streamlit. Do not use `--infra-only` for a full deployment.
+The command provisions shared network/FSS, monitoring and GPU resources, configures and validates hosts, provisions the AIDP subnet/Vault/key/ADMIN secret, service policies, private Lakehouse and AIDP, and installs authenticated Streamlit according to the selected access mode. Do not use `--infra-only` for a full deployment.
 
 Baseline serving is pinned Qwen3-8B with vLLM 0.11.0, FP16, tensor parallelism 2, context 4096, maximum 4 scheduled sequences, GPU memory budget 0.85 and Hermes automatic tool calling. Weights persist on FSS. The monitoring VM is 2 OCPUs/16 GB with a 100 GB metrics disk. Lakehouse is a paid 26ai deployment, 2 ECPUs/1 TB, with autoscaling disabled. AI Compute is added later.
 

@@ -6,19 +6,32 @@ data "oci_core_subnet" "gpu" {
   subnet_id = data.terraform_remote_state.shared.outputs.gpu_subnet_id
 }
 locals {
-  tags = { Project = var.name, Purpose = "vLLM-Monitoring" }
+  tags         = { Project = var.name, Purpose = "vLLM-Monitoring" }
+  private_apps = var.existing_private_route_table_id != null
 }
+moved {
+  from = oci_core_internet_gateway.monitoring
+  to   = oci_core_internet_gateway.monitoring[0]
+}
+
 resource "oci_core_internet_gateway" "monitoring" {
+  count          = local.private_apps ? 0 : 1
   compartment_id = var.compartment_id
   vcn_id         = data.terraform_remote_state.shared.outputs.vcn_id
   display_name   = "${var.name}-monitoring-igw"
 }
+moved {
+  from = oci_core_route_table.monitoring
+  to   = oci_core_route_table.monitoring[0]
+}
+
 resource "oci_core_route_table" "monitoring" {
+  count          = local.private_apps ? 0 : 1
   compartment_id = var.compartment_id
   vcn_id         = data.terraform_remote_state.shared.outputs.vcn_id
   route_rules {
     destination       = "0.0.0.0/0"
-    network_entity_id = oci_core_internet_gateway.monitoring.id
+    network_entity_id = oci_core_internet_gateway.monitoring[0].id
   }
 }
 resource "oci_core_security_list" "monitoring" {
@@ -30,7 +43,7 @@ resource "oci_core_security_list" "monitoring" {
     protocol    = "all"
   }
   dynamic "ingress_security_rules" {
-    for_each = toset([80, 443])
+    for_each = local.private_apps ? toset([]) : toset([80, 443])
     content {
       source   = "0.0.0.0/0"
       protocol = "6"
@@ -55,8 +68,8 @@ resource "oci_core_subnet" "monitoring" {
   cidr_block                 = var.subnet_cidr
   display_name               = "${var.name}-monitoring"
   dns_label                  = "monitoring"
-  prohibit_public_ip_on_vnic = false
-  route_table_id             = oci_core_route_table.monitoring.id
+  prohibit_public_ip_on_vnic = local.private_apps
+  route_table_id             = local.private_apps ? var.existing_private_route_table_id : oci_core_route_table.monitoring[0].id
   security_list_ids          = [oci_core_security_list.monitoring.id]
 }
 # The NSG is attached to the existing GPU VNIC without changing the GPU instance.
@@ -93,7 +106,7 @@ resource "oci_core_instance" "monitoring" {
   }
   create_vnic_details {
     subnet_id        = oci_core_subnet.monitoring.id
-    assign_public_ip = true
+    assign_public_ip = !local.private_apps
     private_ip       = var.private_ip
     hostname_label   = "observability"
   }

@@ -72,6 +72,7 @@ if args.stage in ('gpu', 'all'):
 if args.stage in ('monitoring', 'all'):
     output = context['monitoring'] if context else json.loads(subprocess.check_output([
         'terraform', f'-chdir={root / "terraform/monitoring"}', 'output', '-json']))
+    private_apps = output.get('private_apps', {}).get('value', False)
     hostname = output['grafana_url']['value'].removeprefix('https://')
     upload(2223, '/opt/monitoring', [
         (name, root/'runtime/monitoring'/name) for name in
@@ -90,4 +91,5 @@ if args.stage in ('monitoring', 'all'):
     credential = credential.rstrip(b'\n') + f'\nINFERENCE_URL=https://{gpu_ip}\n'.encode()
     ssh(2223, 'sudo sh -c "umask 077; cat > /etc/monitoring/inference.env"', credential)
     del credential
-    ssh(2223, f'sudo env GRAFANA_HOST={shlex.quote(hostname)} bash /opt/monitoring/install-monitoring.sh')
+    environment = 'PRIVATE_APPS=1' if private_apps else f'GRAFANA_HOST={shlex.quote(hostname)}'
+    ssh(2223, f'sudo env {environment} bash /opt/monitoring/install-monitoring.sh')

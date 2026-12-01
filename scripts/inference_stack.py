@@ -15,6 +15,7 @@ import sys
 import time
 
 from terraform_progress import STREAM_COMMANDS, run_terraform
+from private_network import validate as validate_private_network
 
 ROOT = Path(__file__).resolve().parent.parent
 STACKS = ('shared', 'monitoring', 'vllm')
@@ -27,7 +28,7 @@ DEFAULTS = dict(region='eu-frankfurt-1', vcn_cidr='10.160.0.0/16',
                 gpu_shape='VM.GPU.A10.2', monitoring_shape='VM.Standard.E5.Flex',
                 monitoring_ocpus=2, monitoring_memory_gbs=16, metrics_volume_gbs=100,
                 bootstrap_timeout_seconds=3600, grafana_hostname=None,
-                gpu_boot_volume_id=None, bastion_name=None)
+                gpu_boot_volume_id=None, bastion_name=None, private_network=None)
 REQUIRED = {'name', 'oci_profile', 'compartment_id', 'availability_domain',
             'admin_cidr', 'gpu_image_id', 'monitoring_image_id', 'state_directory'}
 
@@ -93,6 +94,13 @@ def load_config(path):
         raise PocError('This POC requires an RFC1918 IPv4 /16 VCN for its reserved subnet layout.')
     if admin.version != 4 or (admin.prefixlen != 32 and str(admin) != '0.0.0.0/0'):
         raise PocError('admin_cidr must be an OCI SSH egress IPv4 address with /32, or 0.0.0.0/0.')
+    if cfg['private_network'] is not None:
+        try:
+            validate_private_network(cfg['private_network'])
+        except (ValueError, TypeError) as error:
+            raise PocError(str(error)) from None
+        if admin.prefixlen != 32 or cfg['grafana_hostname'] is not None:
+            raise PocError('Private mode requires a single Bastion SSH egress IPv4 /32 and no public Grafana hostname.')
     if cfg['gpu_shape'] != 'VM.GPU.A10.2':
         raise PocError('This tested two-GPU serving configuration requires VM.GPU.A10.2.')
     if not re.fullmatch(r'[0-9a-f]{40}', cfg['model_revision']):
@@ -244,14 +252,27 @@ class InferenceStack:
     def variables(self, stack):
         c = self.config
         common = {k: c[k] for k in ('name', 'oci_profile', 'region', 'compartment_id', 'availability_domain')}
-        network = ipaddress.ip_network(c['vcn_cidr'])
-        gpu_ip = str(network.network_address + 33*256 + 19)
-        monitor_ip = str(network.network_address + 35*256 + 10)
+        private = c.get('private_network')
+        if private:
+            cidrs = private['subnet_cidrs']
+            gpu = ipaddress.ip_network(cidrs['gpu'])
+            monitoring = ipaddress.ip_network(cidrs['monitoring'])
+        else:
+            network = ipaddress.ip_network(c['vcn_cidr'])
+            gpu = ipaddress.ip_network((int(network.network_address) + 33*256, 24))
+            monitoring = ipaddress.ip_network((int(network.network_address) + 35*256, 24))
+        gpu_ip = str(gpu.network_address + 19)
+        monitor_ip = str(monitoring.network_address + 10)
         if stack == 'shared':
-            return {**common, 'admin_cidr': c['admin_cidr'], 'vcn_cidr': c['vcn_cidr'], 'bastion_name': c['bastion_name']}
+            values = {**common, 'admin_cidr': c['admin_cidr'], 'vcn_cidr': c['vcn_cidr'], 'bastion_name': c['bastion_name']}
+            if private:
+                values.update(existing_vcn_id=private['vcn_id'], private_subnet_cidrs=cidrs,
+                              private_route_table_ids=private['route_table_ids'])
+            return values
         if stack == 'monitoring':
             return {**common, 'image_id': c['monitoring_image_id'], 'ssh_public_key_path': c['ssh_private_key_path']+'.pub',
-                    'subnet_cidr': str(list(network.subnets(new_prefix=24))[35]), 'private_ip': monitor_ip,
+                    'subnet_cidr': str(monitoring), 'private_ip': monitor_ip,
+                    **({'existing_private_route_table_id': private['route_table_ids']['monitoring']} if private else {}),
                     'shape': c['monitoring_shape'], 'ocpus': c['monitoring_ocpus'],
                     'memory_gbs': c['monitoring_memory_gbs'], 'metrics_volume_gbs': c['metrics_volume_gbs']}
         nsg = self.output('monitoring').get('gpu_metrics_nsg_id', {}).get('value')

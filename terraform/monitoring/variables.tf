@@ -11,3 +11,8 @@ variable "shape" { default = "VM.Standard.E5.Flex" }
 variable "ocpus" { default = 2 }
 variable "memory_gbs" { default = 16 }
 variable "metrics_volume_gbs" { default = 100 }
+
+variable "existing_private_route_table_id" {
+  type    = string
+  default = null
+}

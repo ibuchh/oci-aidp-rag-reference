@@ -169,13 +169,16 @@ class Access:
                 self.lab.oci('compute', 'console-history', 'delete',
                              '--instance-console-history-id', own_history, '--force', capture=False)
 
-    def ssh(self, command, data=None, capture=False, timeout=None):
-        args = ['ssh', '-F', '/dev/null', '-i', self.lab.config['ssh_private_key_path'],
+    def ssh_options(self):
+        return ['ssh', '-F', '/dev/null', '-i', self.lab.config['ssh_private_key_path'],
                 '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
                 '-o', f'UserKnownHostsFile={self.known_hosts}',
                 '-o', 'HostKeyAlias='+self.context[self.role]['instance_id']['value'],
                 '-o', 'ServerAliveInterval=30', '-o', 'ConnectTimeout=15',
-                '-p', str(self.port), 'ubuntu@127.0.0.1', command]
+                '-p', str(self.port)]
+
+    def ssh(self, command, data=None, capture=False, timeout=None):
+        args = [*self.ssh_options(), 'ubuntu@127.0.0.1', command]
         result = subprocess.run(args, input=data, stdout=subprocess.PIPE if capture else None,
                                 timeout=timeout, check=True)
         return result.stdout if capture else None
@@ -248,20 +251,25 @@ else:raise SystemExit('Monitoring validation failed; inspect targets, probe and 
         validation = monitor.ssh('sudo python3 -', data=checks, capture=True, timeout=240)
         (lab.run/'host-validation.json').write_bytes(validation)
         url = context['monitoring']['grafana_url']['value']
-        deadline = time.monotonic()+300
-        while True:
-            try:
-                with urllib.request.urlopen(url+'/login', timeout=15) as response:
-                    if response.status == 200:
-                        break
-            except (OSError, urllib.error.URLError):
-                if time.monotonic() > deadline:
-                    raise PocError(f'Public HTTPS is not ready at {url}; check DNS and ACME. Infrastructure retained.')
-                time.sleep(5)
+        private_apps = context['monitoring'].get('private_apps', {}).get('value', False)
+        if private_apps:
+            monitor.ssh("curl --noproxy '*' --fail --silent --max-time 15 http://127.0.0.1:3000/login >/dev/null")
+        else:
+            deadline = time.monotonic()+300
+            while True:
+                try:
+                    with urllib.request.urlopen(url+'/login', timeout=15) as response:
+                        if response.status == 200:
+                            break
+                except (OSError, urllib.error.URLError):
+                    if time.monotonic() > deadline:
+                        raise PocError(f'Public HTTPS is not ready at {url}; check DNS and ACME. Infrastructure retained.')
+                    time.sleep(5)
         password = monitor.ssh('sudo cat /etc/monitoring/grafana-secrets/admin_password', capture=True).decode().strip()
         credentials = lab.meta/'grafana-login.txt'
         credentials.write_text(f'Grafana: {url}\nUsername: admin\nPassword: {password}\n')
         credentials.chmod(0o600)
         del password
         private_json(lab.meta/'outputs.json', context)
-        print(f'\nReady: {url}\nLogin saved locally (0600): {credentials}', flush=True)
+        access = ' (via scripts/open-private-apps.py)' if private_apps else ''
+        print(f'\nReady: {url}{access}\nLogin saved locally (0600): {credentials}', flush=True)

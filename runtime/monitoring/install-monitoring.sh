@@ -1,7 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 test "$(id -u)" = 0
-test -n "${GRAFANA_HOST:?Set the public DNS hostname}"
+private_apps=${PRIVATE_APPS:-0}
+if [ "$private_apps" = 1 ]; then
+  grafana_url=http://localhost:3000
+  grafana_cookie_secure=false
+else
+  grafana_url=https://${GRAFANA_HOST:?Set the public DNS hostname}
+  grafana_cookie_secure=true
+fi
 cd /opt/monitoring
 export DEBIAN_FRONTEND=noninteractive
 python3 /opt/monitoring/apt-retry.py update -qq
@@ -51,10 +58,22 @@ for name in ('admin_password','secret_key'):
 PY
 chmod 755 /etc/monitoring
 chmod 644 /etc/monitoring/gpu.crt
-printf 'GRAFANA_URL=https://%s\n' "$GRAFANA_HOST" >/opt/monitoring/.env
+printf 'GRAFANA_URL=%s\nGRAFANA_COOKIE_SECURE=%s\n' "$grafana_url" "$grafana_cookie_secure" >/opt/monitoring/.env
 if ! test -f /etc/monitoring/streamlit-auth.caddy; then
   printf 'respond "Streamlit is not configured" 503\n' >/etc/monitoring/streamlit-auth.caddy
 fi
+if [ "$private_apps" = 1 ]; then
+  cat >/opt/monitoring/Caddyfile <<'EOF'
+{
+  admin 127.0.0.1:2019
+  auto_https off
+}
+http://localhost:8502 {
+  bind 127.0.0.1
+  import /etc/monitoring/streamlit-auth.caddy
+}
+EOF
+else
 cat >/opt/monitoring/Caddyfile <<EOF
 {
   admin 127.0.0.1:2019
@@ -101,6 +120,7 @@ ExecStart=/opt/monitoring/firewall.sh
 [Install]
 WantedBy=multi-user.target
 EOF
+fi
 cat >/etc/systemd/system/monitoring.service <<'EOF'
 [Unit]
 Description=Prometheus Grafana and HTTPS proxy
@@ -147,7 +167,10 @@ python3 pin-monitoring-images.py compose.yml
 docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus \
   check config /etc/prometheus/prometheus.yml
 systemctl daemon-reload
-systemctl enable --now monitoring-firewall.service monitoring.service
+if [ "$private_apps" = 0 ]; then
+  systemctl enable --now monitoring-firewall.service
+fi
+systemctl enable --now monitoring.service
 docker compose up -d
 systemctl enable --now inference-probe.timer
 systemctl start inference-probe.service

@@ -65,7 +65,9 @@ def configure(args):
     with tempfile.TemporaryDirectory(prefix='customer-setup-',dir=local) as directory:
         seed_file = Path(directory)/'seed.json'
         poc.private_json(seed_file,seed)
-        poc.configure(argparse.Namespace(config=destination,seed_config=seed_file))
+        poc.configure(argparse.Namespace(config=destination,seed_config=seed_file,
+                                         network_compartment=getattr(args, "network_compartment_id", None),
+                                         vcn_id=getattr(args, "vcn_id", None)))
 
 
 def main():
@@ -73,6 +75,8 @@ def main():
     parser.add_argument('--profile',help='API-key OCI profile in ~/.oci/config')
     parser.add_argument('--region',help='Subscribed deployment region; IAM home region is discovered')
     parser.add_argument('--compartment-id',help='Optional accessible Active compartment OCID')
+    parser.add_argument('--network-compartment-id', help='List VCNs in this compartment instead of the workload compartment')
+    parser.add_argument('--vcn-id', help='Optional explicit existing VCN OCID')
     parser.add_argument('--name',help='Default POC name for the remaining wizard')
     parser.add_argument('--config',type=Path,default=poc.ROOT/'poc-config.json')
     args=parser.parse_args()

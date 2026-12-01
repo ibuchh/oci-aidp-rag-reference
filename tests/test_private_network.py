@@ -1,0 +1,64 @@
+"""Exercise private input validation without contacting OCI."""
+import copy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
+import private_network
+
+
+class PrivateNetwork(unittest.TestCase):
+    def setUp(self):
+        self.vcn = 'ocid1.vcn.oc1.eu-frankfurt-1.fixture'
+        self.owner = 'ocid1.compartment.oc1..network'
+        self.workload = 'ocid1.compartment.oc1..workload'
+        self.route = 'ocid1.routetable.oc1.eu-frankfurt-1.private'
+        self.settings = {
+            'vcn_id': self.vcn,
+            'vcn_compartment_id': self.owner,
+            'subnet_cidrs': {role: f'10.80.{index}.0/24'
+                             for index, role in enumerate(private_network.ROLES)},
+            'route_table_ids': dict.fromkeys(private_network.ROLES, self.route),
+        }
+        self.subnets = {self.workload: [], self.owner: []}
+        self.route_rules = []
+
+    def get(self, *args):
+        if args[:3] == ('network', 'vcn', 'get'):
+            return {'id': self.vcn, 'compartment-id': self.owner,
+                    'lifecycle-state': 'AVAILABLE', 'cidr-blocks': ['10.80.0.0/21']}
+        if args[:3] == ('network', 'subnet', 'list'):
+            return self.subnets[args[4]]
+        if args[:3] == ('network', 'route-table', 'get'):
+            return {'vcn-id': self.vcn, 'lifecycle-state': 'AVAILABLE', 'route-rules': self.route_rules}
+        raise AssertionError(args)
+
+    def verify(self, owned=()):
+        private_network.verify(self.settings, self.get, [self.workload], owned)
+
+    def test_uses_selected_vcn_and_route(self):
+        self.verify()
+
+    def test_rejects_cidr_outside_vcn(self):
+        self.settings['subnet_cidrs']['storage'] = '10.81.0.0/24'
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            self.verify()
+
+    def test_rejects_overlap_in_network_compartment_and_allows_owned_retry(self):
+        self.subnets[self.owner] = [{'id': 'owned', 'lifecycle-state': 'AVAILABLE',
+                                     'cidr-block': self.settings['subnet_cidrs']['monitoring']}]
+        with self.assertRaisesRegex(ValueError, 'overlaps existing'):
+            self.verify()
+        self.verify(owned={'owned'})
+
+    def test_rejects_overlapping_requested_subnets(self):
+        settings = copy.deepcopy(self.settings)
+        settings['subnet_cidrs']['monitoring'] = settings['subnet_cidrs']['gpu']
+        with self.assertRaisesRegex(ValueError, 'CIDRs overlap'):
+            private_network.validate(settings)
+
+    def test_rejects_internet_gateway_as_route_target(self):
+        self.route_rules.append({'network-entity-id': 'ocid1.internetgateway.oc1.eu-frankfurt-1.fixture'})
+        with self.assertRaisesRegex(ValueError, 'internet gateway'):
+            self.verify()

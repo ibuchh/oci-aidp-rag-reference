@@ -8,6 +8,7 @@
   "availability_domain": null,
   "admin_cidr": null,
   "vcn_cidr": "10.160.0.0/16",
+  "private_network": {},
   "gpu_image_id": null,
   "monitoring_image_id": null,
   "ssh_private_key_path": "~/.ssh/id_rsa",

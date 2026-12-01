@@ -7,11 +7,19 @@ Use a fresh deployment name and this checkout’s own state. Changing an existin
 ## Inputs
 
 - OCI API-key profile, subscribed region and workload compartment. The selected profile needs permission to inspect the network compartment, list the VCN and its subnets and use the approved network resources. Network permissions also cover the VCN's OCI DNS resolver and private view used by the AIDP inference zone.
-- Existing VCN name or OCID and its owner compartment. By default setup lists available VCNs in the workload compartment. Use `--network-compartment-id` to list VCNs in a shared network compartment, or provide `--vcn-id` to retrieve an exact VCN. Setup never chooses the first result automatically.
+- Existing VCN name or OCID and its owner compartment. Setup lists available VCNs in the selected region across the tenancy root and all active compartments accessible to the OCI profile. The choices include the owner compartment, CIDRs and an OCID suffix. Permission and API failures are reported as an incomplete inventory. Use `--network-compartment-id` to narrow the list or `--vcn-id` to select an exact VCN. Setup never chooses the first result automatically.
 - Five network-team-approved IPv4 subnet CIDRs. Use /24 per role for the baseline. Setup checks containment, overlap between requested CIDRs, and overlap with visible subnets in the VCN owner and workload compartments. The network team must also check any subnets in other compartments, connected routes and expected AIDP address usage.
 - Existing private route table OCID for each subnet. The same table may be used for multiple roles if approved. Setup checks VCN ownership and rejects a direct internet gateway next hop. Confirm the approved egress for OCI APIs, Ubuntu packages, pinned container images, Python dependencies, and model weights. The stack creates no NAT, service, or internet gateway in this mode. Proxies or private mirrors may require separate bootstrap configuration if they replace direct outbound access.
 - Customer-compatible GPU image, one A10.2 VM of capacity, an SSH key pair and the operator's public SSH egress IPv4 `/32` for the Bastion allowlist. Every browser operator needs an authorized OCI identity for Bastion and access to the monitoring SSH account. Use a provisioned key for each operator as required by the customer's access policy.
 - The current AIDP setup expects the OCI VCN plus Internet DNS resolver and an unused `inference.lab` zone in that VCN’s default private view. Confirm these before applying. Review private DNS integration separately for a custom resolver or an existing conflicting zone.
+
+## Preview the existing VCN inventory
+
+```bash
+./setup.sh --profile CUSTOMER_POC --list-vcns
+```
+
+This read-only command lists available VCNs across all READY subscribed regions. Add `--region` to inspect a single region. It writes no configuration or Terraform state.
 
 ## Generate and review configuration
 
@@ -21,7 +29,7 @@ python3 scripts/poc.py preflight
 ./deploy.sh
 ```
 
-Replace the sample profile, region and name. If the shared VCN is outside the workload compartment, add `--network-compartment-id` or `--vcn-id` to setup. The wizard records those approved values in the `private_network` section of the generated config. Preflight uses read-only OCI calls. The deploy preview creates local plans. Dependent plans become available as prerequisite output is created.
+Replace the sample profile, region and name. To narrow VCN discovery or select a specific VCN, add `--network-compartment-id` or `--vcn-id` to setup. The wizard records those approved values in the `private_network` section of the generated config. Preflight uses read-only OCI calls. The deploy preview creates local plans. Dependent plans become available as prerequisite output is created.
 
 Review the plans for five private subnets, no public instance IPs, no new VCN or gateways, and no changes to shared route tables. Follow the [deployment guide](DEPLOYMENT.md) for apply and private AIDP workspace, AI Compute, agent, and RAG steps. The [cleanup guide](CLEANUP.md) governs removal of the new resources.
 

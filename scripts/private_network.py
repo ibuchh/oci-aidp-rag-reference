@@ -1,6 +1,8 @@
 """Validate inputs and verify shared OCI network resources through read-only calls."""
+from concurrent.futures import ThreadPoolExecutor
 from ipaddress import ip_network
 from itertools import combinations
+from subprocess import TimeoutExpired
 
 ROLES = ('bastion', 'gpu', 'storage', 'monitoring', 'workspace')
 
@@ -60,15 +62,61 @@ def verify(settings, get, compartments, owned=()):
             raise ValueError('A supplied private route table points directly to an internet gateway.')
 
 
-def discover(wizard, api, cfg, *, network_compartment=None, vcn_id=None):
+def vcn_compartments(wizard, tenancy, compartments):
+    """Include the root, which OCI omits from ListCompartments results."""
+    active = [c for c in compartments if c.get('lifecycle-state') == 'ACTIVE']
+    label = wizard.compartment_labels(active)
+    return {tenancy: 'Tenancy root', **{item['id']: label(item) for item in active}}
+
+
+def list_vcns(get, compartments):
+    """List every available VCN in scope, retaining explicit gaps in IAM visibility."""
+    def in_compartment(compartment):
+        try:
+            items = get('network', 'vcn', 'list', '--compartment-id', compartment, '--all')
+        except (RuntimeError, TimeoutExpired):
+            return compartment, None
+        return compartment, items
+
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        results = list(workers.map(in_compartment, compartments))
+    vcns, skipped = {}, []
+    for compartment, items in results:
+        if items is None:
+            skipped.append(compartments[compartment])
+            continue
+        for vcn in items:
+            if vcn['lifecycle-state'] == 'AVAILABLE':
+                vcns[vcn['id']] = vcn
+    return sorted(vcns.values(), key=lambda v: (v['display-name'].casefold(), v['id'])), skipped
+
+
+def vcn_label(vcn, compartments):
+    cidrs = ', '.join(vcn.get('cidr-blocks') or [vcn['cidr-block']])
+    owner = vcn['compartment-id']
+    return f'{vcn["display-name"]} ({cidrs}) in {compartments.get(owner, owner)} · {vcn["id"][-12:]}'
+
+
+def report_skipped(region, skipped):
+    if skipped:
+        print(f'{region}: VCN inventory is incomplete. OCI could not list: {", ".join(skipped)}.')
+
+
+def discover(wizard, api, cfg, *, network_compartment=None, vcn_id=None, compartments=None):
     get = api.get
     if vcn_id:
         vcn = get('network', 'vcn', 'get', '--vcn-id', vcn_id)
     else:
-        compartment = network_compartment or cfg['compartment_id']
-        vcns = get('network', 'vcn', 'list', '--compartment-id', compartment, '--all')
-        vcn = wizard.choose('Existing VCN', [v for v in vcns if v['lifecycle-state'] == 'AVAILABLE'],
-                            lambda v: f'{v["display-name"]} ({", ".join(v.get("cidr-blocks") or [v["cidr-block"]])})')
+        if network_compartment:
+            compartments = {network_compartment: (compartments or {}).get(network_compartment, network_compartment)}
+        elif compartments is None:
+            identity = wizard.Discovery(cfg['oci_profile'], cfg['home_region'])
+            accessible = identity.get('iam', 'compartment', 'list', '--compartment-id', cfg['tenancy_id'],
+                                      '--compartment-id-in-subtree', 'true', '--access-level', 'ACCESSIBLE', '--all')
+            compartments = vcn_compartments(wizard, cfg['tenancy_id'], accessible)
+        vcns, skipped = list_vcns(get, compartments)
+        report_skipped(cfg['region'], skipped)
+        vcn = wizard.choose(f'Existing VCN in {cfg["region"]}', vcns, lambda item: vcn_label(item, compartments))
     if network_compartment and vcn['compartment-id'] != network_compartment:
         raise ValueError('The VCN is outside the specified network compartment.')
     cidrs = {role: wizard.ask(f'Network-approved {role} subnet CIDR') for role in ROLES}

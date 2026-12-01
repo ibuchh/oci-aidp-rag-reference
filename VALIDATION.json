@@ -567,5 +567,16 @@
       "Bash syntax, Python compilation, Terraform formatting, and locked-provider validation"
     ],
     "pending": "Rehearse the private branch in an approved OCI compartment and verify live Bastion browser access, AIDP, RAG and teardown."
+  },
+  "vcn_discovery": {
+    "verified_utc": "2026-12-01T19:35:58.884596+00:00",
+    "status": "PASS",
+    "controller_tests": 173,
+    "checks": [
+      "Discovery scans the tenancy root and accessible compartments",
+      "Live read-only inventory from an authorized OCI profile across nine subscribed regions",
+      "Inventory mode does not overwrite or create deployment configuration"
+    ],
+    "cloud_resources_created": false
   }
 }

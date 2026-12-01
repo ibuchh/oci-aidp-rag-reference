@@ -62,3 +62,25 @@ class PrivateNetwork(unittest.TestCase):
         self.route_rules.append({'network-entity-id': 'ocid1.internetgateway.oc1.eu-frankfurt-1.fixture'})
         with self.assertRaisesRegex(ValueError, 'internet gateway'):
             self.verify()
+
+
+    def test_vcn_inventory_includes_root_and_shared_compartments(self):
+        root = 'ocid1.tenancy.oc1..fixture'
+        compartments = {root: 'Tenancy root', self.owner: 'Network', self.workload: 'Workloads'}
+        root_vcn = {'id': 'root-vcn', 'display-name': 'Shared', 'compartment-id': root,
+                    'cidr-blocks': ['10.70.0.0/16'], 'lifecycle-state': 'AVAILABLE'}
+        shared_vcn = {'id': self.vcn, 'display-name': 'Shared', 'compartment-id': self.owner,
+                      'cidr-blocks': ['10.80.0.0/21'], 'lifecycle-state': 'AVAILABLE'}
+        deleted_vcn = dict(shared_vcn, id='deleted-vcn', **{'lifecycle-state': 'TERMINATED'})
+
+        def get(*args):
+            self.assertEqual(args[:4], ('network', 'vcn', 'list', '--compartment-id'))
+            self.assertEqual(args[-1], '--all')
+            if args[4] == self.workload:
+                raise RuntimeError('NotAuthorizedOrNotFound')
+            return {root: [root_vcn], self.owner: [shared_vcn, deleted_vcn]}[args[4]]
+
+        vcns, skipped = private_network.list_vcns(get, compartments)
+        self.assertCountEqual(vcns, [root_vcn, shared_vcn])
+        self.assertEqual(skipped, ['Workloads'])
+        self.assertIn('in Network', private_network.vcn_label(shared_vcn, compartments))

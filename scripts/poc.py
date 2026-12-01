@@ -135,7 +135,7 @@ def configure(args):
     if cfg.get('private_network') is not None:
         cfg['private_network'] = private_network.discover(
             wizard, api, cfg, network_compartment=getattr(args, 'network_compartment', None),
-            vcn_id=getattr(args, 'vcn_id', None))
+            vcn_id=getattr(args, 'vcn_id', None), compartments=getattr(args, 'network_compartments', None))
     else:
         cfg['vcn_cidr'] = wizard.ask('New VCN CIDR (verify VPN/peering ranges too)', cfg['vcn_cidr'], wizard.private_network)
         network = ipaddress.ip_network(cfg['vcn_cidr'])

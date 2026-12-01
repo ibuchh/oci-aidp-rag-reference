@@ -37,6 +37,7 @@ class CustomerSetup(unittest.TestCase):
         self.saved.append(json.loads(args.seed_config.read_text()))
         self.seed_path=args.seed_config
         self.destination=args.config
+        self.network_compartments=args.network_compartments
 
     def run_setup(self):
         with patch.object(setup.poc,'ROOT',self.root), \
@@ -57,6 +58,7 @@ class CustomerSetup(unittest.TestCase):
         self.assertEqual(seed['state_directory'],'deployments/customer-poc/states')
         self.assertIsNone(seed['gpu_image_id'])
         self.assertNotIn('key_file',seed)
+        self.assertEqual(set(self.network_compartments), {seed['tenancy_id'], seed['compartment_id']})
         self.assertFalse(self.seed_path.exists(),'Temporary metadata seed must be removed')
         self.assertTrue(all(c.args[2]=='list' for c in self.api.get.call_args_list))
 
@@ -86,6 +88,22 @@ class CustomerSetup(unittest.TestCase):
         with self.assertRaisesRegex(setup.poc.PocError,'home region'):self.run_setup()
         self.assertFalse(self.args.config.exists())
         self.assertEqual(self.saved,[])
+
+
+    def test_inventory_only_uses_all_subscribed_regions_and_never_overwrites_config(self):
+        self.args.region = None
+        self.args.list_vcns = True
+        self.args.config.write_text('preserve')
+        with patch.object(setup.private_network, 'list_vcns', return_value=([], [])) as scan, \
+             patch('builtins.print') as display:
+            self.run_setup()
+        self.assertEqual(scan.call_count, 2)
+        self.assertTrue(all(set(call.args[1]) == {
+            self.profiles['TEAM']['tenancy'], self.compartments[0]['id']} for call in scan.call_args_list))
+        display.assert_any_call('us-ashburn-1: 0 available VCN(s)')
+        display.assert_any_call('eu-frankfurt-1: 0 available VCN(s)')
+        self.assertEqual(self.saved, [])
+        self.assertEqual(self.args.config.read_text(), 'preserve')
 
 
 if __name__=='__main__':unittest.main()

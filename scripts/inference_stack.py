@@ -99,8 +99,8 @@ def load_config(path):
             validate_private_network(cfg['private_network'])
         except (ValueError, TypeError) as error:
             raise PocError(str(error)) from None
-        if admin.prefixlen != 32 or cfg['grafana_hostname'] is not None:
-            raise PocError('Private mode requires a single Bastion SSH egress IPv4 /32 and no public Grafana hostname.')
+        if cfg['grafana_hostname'] is not None:
+            raise PocError('Private mode requires grafana_hostname to be null.')
     if cfg['gpu_shape'] != 'VM.GPU.A10.2':
         raise PocError('This tested two-GPU serving configuration requires VM.GPU.A10.2.')
     if not re.fullmatch(r'[0-9a-f]{40}', cfg['model_revision']):

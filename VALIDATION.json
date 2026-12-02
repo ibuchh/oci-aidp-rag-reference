@@ -601,5 +601,12 @@
       "Unit coverage for cross-compartment discovery, image filtering, and manual OCID fallback"
     ],
     "cloud_resources_created": false
+  },
+  "private_bastion_allowlist": {
+    "verified_utc": "2026-12-02T20:44:57.057182+00:00",
+    "status": "PASS_LOCAL",
+    "controller_tests": 179,
+    "check": "Explicit any-IPv4 Bastion allowlist reaches Terraform in private mode and public Grafana hostnames still fail validation.",
+    "cloud_resources_created": false
   }
 }

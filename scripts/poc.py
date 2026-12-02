@@ -138,7 +138,8 @@ def configure(args):
     print(f'Monitoring platform image: {cpu["display-name"]} / {cpu["id"]}')
     cfg['monitoring_image_id'] = cpu['id']
     cfg['ssh_private_key_path'] = wizard.ask('Existing SSH private key path', cfg['ssh_private_key_path'])
-    cfg['admin_cidr'] = wizard.ask('Public OCI SSH egress address (confirm with your network if needed)', validate=wizard.admin_network)
+    cfg['admin_cidr'] = wizard.ask('Public OCI SSH egress IPv4 (/32), or 0.0.0.0/0 for any IPv4 source',
+                                   validate=wizard.admin_network)
     if cfg.get('private_network') is not None:
         cfg['private_network'] = private_network.discover(
             wizard, api, cfg, network_compartment=getattr(args, 'network_compartment', None),

@@ -73,6 +73,24 @@ class ConfigSafety(unittest.TestCase):
         stack = inference_stack.InferenceStack(cfg, argparse.Namespace())
         self.assertEqual(stack.variables('shared')['admin_cidr'], '0.0.0.0/0')
 
+    def test_private_deployment_accepts_explicit_any_ipv4_source(self):
+        roles = ('bastion', 'gpu', 'storage', 'monitoring', 'workspace')
+        route_id = 'ocid1.routetable.oc1.eu-frankfurt-1.fixture'
+        self.config['admin_cidr'] = '0.0.0.0/0'
+        self.config['private_network'] = {
+            'vcn_id': 'ocid1.vcn.oc1.eu-frankfurt-1.fixture',
+            'vcn_compartment_id': self.config['compartment_id'],
+            'subnet_cidrs': {role: f'10.20.{index}.0/24' for index, role in enumerate(roles)},
+            'route_table_ids': dict.fromkeys(roles, route_id),
+        }
+        cfg = self.load()
+        stack = inference_stack.InferenceStack(cfg, argparse.Namespace())
+        self.assertEqual(stack.variables('shared')['admin_cidr'], '0.0.0.0/0')
+        self.assertEqual(stack.variables('monitoring')['existing_private_route_table_id'], route_id)
+        self.config['grafana_hostname'] = 'public.example.com'
+        with self.assertRaisesRegex(inference_stack.PocError, 'grafana_hostname to be null'):
+            self.load()
+
     def test_rejects_wide_admin_network_and_unknown_options(self):
         self.config['admin_cidr'] = '8.8.4.0/24'
         with self.assertRaises(inference_stack.PocError):

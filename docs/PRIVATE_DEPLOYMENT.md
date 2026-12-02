@@ -38,7 +38,9 @@ python3 scripts/poc.py preflight
 ./deploy.sh
 ```
 
-Replace the sample profile, region and name. To narrow VCN discovery or select a specific VCN, add `--network-compartment-id` or `--vcn-id` to setup. The wizard records those approved values in the `private_network` section of the generated config. Preflight uses read-only OCI calls. The deploy preview creates local plans. Dependent plans become available as prerequisite output is created.
+Replace the sample profile, region and name. To narrow VCN discovery or select a specific VCN, add `--network-compartment-id` or `--vcn-id` to setup. At the GPU image prompt, pick an available custom Ubuntu image from the searchable list. Setup queries the tenancy root and all active compartments visible to the selected OCI profile in that region. It shows image names, Ubuntu versions, owner compartments and OCID suffixes. Search by name or choose the manual OCID option for a known image. Setup checks the selected image against the GPU shape and the 200 GiB boot drive. Select an image whose NVIDIA driver, CUDA and DCGM have already been validated on the intended shape.
+
+The wizard records the approved network values in the `private_network` section of the generated config. Preflight uses read-only OCI calls. The deploy preview creates local plans. Dependent plans become available as prerequisite output is created.
 
 Review the plans for five private subnets, no public instance IPs, no new VCN or gateways, and no changes to shared route tables. Follow the [deployment guide](DEPLOYMENT.md) for apply and private AIDP workspace, AI Compute, agent, and RAG steps. The [cleanup guide](CLEANUP.md) governs removal of the new resources.
 

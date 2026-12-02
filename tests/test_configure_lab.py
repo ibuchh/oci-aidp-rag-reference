@@ -74,6 +74,58 @@ class ImageRegionTests(unittest.TestCase):
         self.assertEqual(api.calls, [])
 
 
+class GPUImagePickerTests(unittest.TestCase):
+    def test_lists_available_ubuntu_custom_images_across_compartments(self):
+        shared = 'ocid1.compartment.oc1..images'
+        compatible = dict(image(GPU, custom=True), **{'compartment-id': shared})
+        oversized = dict(image(GPU+'oversized', custom=True, size=201*1024),
+                         **{'compartment-id': shared})
+        disabled = dict(image(GPU+'disabled', custom=True),
+                        **{'compartment-id': shared, 'lifecycle-state': 'DISABLED'})
+        wrong_os = dict(image(GPU+'wrongos', custom=True),
+                        **{'compartment-id': shared, 'operating-system': 'Other'})
+        other_region = dict(image('ocid1.image.oc1.us-ashburn-1.fixture', custom=True),
+                            **{'compartment-id': shared})
+        api = mock.Mock(region=REGION)
+
+        def get(*args):
+            self.assertEqual(args[:3], ('compute', 'image', 'list'))
+            self.assertIn('--all', args)
+            self.assertEqual(args[args.index('--shape')+1], 'VM.GPU.A10.2')
+            if args[4] == TENANCY:
+                raise wizard.PocError('NotAuthorizedOrNotFound')
+            if args[4] == shared:
+                return [compatible, image(MONITOR), oversized, disabled, wrong_os, other_region]
+            return []
+
+        api.get.side_effect = get
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            result = wizard.list_gpu_images(api, 'VM.GPU.A10.2',
+                                            {TENANCY: 'Tenancy root', COMPARTMENT: 'Workloads', shared: 'Images'})
+        self.assertEqual(result, [compatible])
+        self.assertIn('inventory is incomplete', output.getvalue())
+        self.assertIn('Tenancy root', output.getvalue())
+        self.assertEqual(api.get.call_count, 3)
+
+    def test_searchable_list_validates_selected_image(self):
+        api = FakeAPI('TEAM', REGION)
+        with mock.patch('builtins.input', return_value='fixturegpu'), contextlib.redirect_stdout(io.StringIO()) as output:
+            result = wizard.choose_gpu_image(api, 'VM.GPU.A10.2', {COMPARTMENT: 'Workloads'})
+        self.assertEqual(result['id'], GPU)
+        self.assertIn('Ubuntu 24.04 · Workloads', output.getvalue())
+        self.assertIn('Enter an image OCID manually', output.getvalue())
+        self.assertEqual(api.calls[-1], ('compute', 'image-shape-compatibility-entry', 'get',
+                                         '--image-id', GPU, '--shape-name', 'VM.GPU.A10.2'))
+
+    def test_manual_entry_works_without_visible_custom_images(self):
+        api = FakeAPI('TEAM', REGION)
+        with mock.patch.object(wizard, 'list_gpu_images', return_value=[]), \
+             mock.patch('builtins.input', return_value=GPU), contextlib.redirect_stdout(io.StringIO()):
+            result = wizard.choose_gpu_image(api, 'VM.GPU.A10.2', {COMPARTMENT: 'Workloads'})
+        self.assertEqual(result['id'], GPU)
+        self.assertEqual([call[2] for call in api.calls], ['get', 'get'])
+
+
 class WizardTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

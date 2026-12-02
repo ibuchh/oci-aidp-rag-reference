@@ -45,6 +45,8 @@ Expected: the intended profile exists in `~/.oci/config` and can read its tenanc
 
 ### 2. Import or select the customer GPU image
 
+On the `private-deployment` branch, setup offers a searchable list of compatible custom Ubuntu images visible to your OCI profile in the selected region. You can also enter a known image OCID manually.
+
 In the selected OCI region, open Compute → Custom Images → Import image using your approved image source. Wait for `AVAILABLE` and verify `VM.GPU.A10.2` compatibility. If an approved compatible image already exists in your tenancy, use it instead. Record its regional OCID.
 
 The monitoring VM uses an automatically discovered Ubuntu 24.04 CPU platform image. It does not require a GPU image.

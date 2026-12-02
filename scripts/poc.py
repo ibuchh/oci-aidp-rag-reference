@@ -125,8 +125,15 @@ def configure(args):
     ads = api.get('iam', 'availability-domain', 'list', '--compartment-id', cfg['tenancy_id'])
     default_ad=next((a for a in ads if a['name']==cfg.get('availability_domain')),None)
     cfg['availability_domain'] = wizard.choose('Availability domain (capacity must be confirmed)', ads, lambda a:a['name'],default=default_ad)['name']
-    cfg['gpu_image_id'] = wizard.ask('Imported Ubuntu GPU image OCID in this tenancy',cfg.get('gpu_image_id'))
-    wizard.validate_image(api, cfg['gpu_image_id'], cfg['gpu_shape'])
+    compartments = getattr(args, 'network_compartments', None)
+    if compartments is None:
+        identity = wizard.Discovery(cfg['oci_profile'], cfg['home_region'])
+        accessible = identity.get('iam', 'compartment', 'list', '--compartment-id', cfg['tenancy_id'],
+                                  '--compartment-id-in-subtree', 'true', '--access-level', 'ACCESSIBLE', '--all')
+        compartments = private_network.vcn_compartments(wizard, cfg['tenancy_id'], accessible)
+    gpu = wizard.choose_gpu_image(api, cfg['gpu_shape'], compartments, cfg.get('gpu_image_id'))
+    cfg['gpu_image_id'] = gpu['id']
+    print(f'Selected GPU image: {gpu["display-name"]} / {gpu["id"]}')
     cpu = wizard.platform_image(api, cfg['compartment_id'], cfg['monitoring_shape'])
     print(f'Monitoring platform image: {cpu["display-name"]} / {cpu["id"]}')
     cfg['monitoring_image_id'] = cpu['id']
@@ -135,7 +142,7 @@ def configure(args):
     if cfg.get('private_network') is not None:
         cfg['private_network'] = private_network.discover(
             wizard, api, cfg, network_compartment=getattr(args, 'network_compartment', None),
-            vcn_id=getattr(args, 'vcn_id', None), compartments=getattr(args, 'network_compartments', None))
+            vcn_id=getattr(args, 'vcn_id', None), compartments=compartments)
     else:
         cfg['vcn_cidr'] = wizard.ask('New VCN CIDR (verify VPN/peering ranges too)', cfg['vcn_cidr'], wizard.private_network)
         network = ipaddress.ip_network(cfg['vcn_cidr'])

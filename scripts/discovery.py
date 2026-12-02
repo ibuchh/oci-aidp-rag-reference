@@ -2,6 +2,7 @@
 """Interactively generate a new POC configuration using read-only OCI discovery."""
 import argparse
 import configparser
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 import os
@@ -14,6 +15,8 @@ import sys
 import tempfile
 
 from inference_stack import DEFAULTS, PocError, ROOT, load_config, image_in_region
+
+GPU_BOOT_DISK_MIB = 200 * 1024
 
 
 def ask(label, default=None, validate=None):
@@ -148,12 +151,65 @@ def validate_image(api, image_id, shape, *, monitoring=False):
                        or image.get('size-in-mbs', 0) > 50*1024):
         raise PocError('The current monitoring template uses Ubuntu 24.04 with a 50 GiB boot disk. '
                        'Use the automatic platform-image selection.')
-    if not monitoring and image.get('size-in-mbs', 0) > 200*1024:
+    if not monitoring and (image.get('size-in-mbs') or 0) > GPU_BOOT_DISK_MIB:
         raise PocError('The current GPU template uses a 200 GiB boot disk. '
                        'Choose a validated image that fits, or review the GPU boot-volume configuration first.')
     api.get('compute', 'image-shape-compatibility-entry', 'get',
             '--image-id', image_id, '--shape-name', shape)
     return image
+
+
+def list_gpu_images(api, shape, compartments):
+    """Find available custom Ubuntu images for the GPU shape in the selected region."""
+    def list_scope(compartment):
+        try:
+            images = api.get('compute', 'image', 'list', '--compartment-id', compartment,
+                             '--operating-system', 'Canonical Ubuntu', '--shape', shape,
+                             '--lifecycle-state', 'AVAILABLE', '--all')
+        except (PocError, subprocess.TimeoutExpired):
+            return compartment, None
+        return compartment, images
+
+    candidates = {}
+    skipped = []
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        for compartment, images in workers.map(list_scope, compartments):
+            if images is None:
+                skipped.append(compartments[compartment])
+                continue
+            for image in images:
+                if (image.get('compartment-id') == compartment
+                        and image.get('lifecycle-state') == 'AVAILABLE'
+                        and image.get('operating-system') == 'Canonical Ubuntu'
+                        and (image.get('size-in-mbs') or 0) <= GPU_BOOT_DISK_MIB
+                        and image_in_region(image['id'], api.region)):
+                    candidates[image['id']] = image
+    if skipped:
+        print(f'GPU image inventory is incomplete. OCI could not list: {", ".join(skipped)}.')
+    return sorted(candidates.values(), key=lambda image: (image.get('time-created') or '', image['id']), reverse=True)
+
+
+def choose_gpu_image(api, shape, compartments, default_id=None):
+    images = list_gpu_images(api, shape, compartments)
+    print('Choose an approved image with NVIDIA drivers, CUDA and DCGM. '
+          'OCI image metadata checks the shape, while the deployment verifies the installed GPU stack.')
+
+    def label(image):
+        if image is None:
+            return 'Enter an image OCID manually'
+        name = image.get('display-name') or '(unnamed)'
+        version = image.get('operating-system-version') or 'version unavailable'
+        owner = compartments[image['compartment-id']]
+        return f'{name} · Ubuntu {version} · {owner} · {image["id"][-12:]}'
+
+    if images:
+        default = next((image for image in images if image['id'] == default_id), None)
+        selected = choose(f'Custom Ubuntu images for {shape} in {api.region}', [*images, None], label, default)
+        if selected is not None:
+            return validate_image(api, selected['id'], shape)
+    else:
+        print(f'No compatible custom Ubuntu images were found in {api.region}.')
+    return ask('Ubuntu GPU image OCID', default_id, lambda value: validate_image(api, value, shape))
 
 
 def platform_image(api, compartment_id, shape):
@@ -264,10 +320,7 @@ def configure(args):
     print('Overlap check covers the selected compartment only. Verify connected/AIDP/on-premises ranges before apply.')
 
     print('\nGPU image: choose your validated custom Ubuntu image with the required NVIDIA/CUDA/DCGM stack.')
-    images = api.get('compute', 'image', 'list', '--compartment-id', compartment['id'],
-                     '--operating-system', 'Canonical Ubuntu', '--shape', DEFAULTS['gpu_shape'],
-                     '--lifecycle-state', 'AVAILABLE', '--sort-by', 'TIMECREATED', '--sort-order', 'DESC', '--all')
-    images = [i for i in images if i.get('compartment-id') is not None]
+    images = list_gpu_images(api, DEFAULTS['gpu_shape'], {compartment['id']: label(compartment)})
     def image_selection(value):
         if value not in ('list', 'ocid'):
             raise ValueError('Enter list or ocid.')

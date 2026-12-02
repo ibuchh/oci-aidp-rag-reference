@@ -590,5 +590,16 @@
       "Unit coverage for blocked traffic, disabled internet gateways and incomplete visibility"
     ],
     "cloud_resources_created": false
+  },
+  "gpu_image_picker": {
+    "verified_utc": "2026-12-02T20:31:06.854387+00:00",
+    "status": "PASS",
+    "controller_tests": 178,
+    "checks": [
+      "Live read-only setup reached the GPU image picker in the selected OCI region",
+      "Live search selection passed image metadata and shape validation",
+      "Unit coverage for cross-compartment discovery, image filtering, and manual OCID fallback"
+    ],
+    "cloud_resources_created": false
   }
 }

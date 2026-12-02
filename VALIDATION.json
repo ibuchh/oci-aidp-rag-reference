@@ -578,5 +578,17 @@
       "Inventory mode does not overwrite or create deployment configuration"
     ],
     "cloud_resources_created": false
+  },
+  "gateway_discovery": {
+    "verified_utc": "2026-12-02T00:53:08.136627+00:00",
+    "status": "PASS",
+    "controller_tests": 175,
+    "checks": [
+      "Read-only live discovery of internet, NAT and service gateways",
+      "Read-only identification of route table references and configured service CIDR labels",
+      "Inventory output for a VCN with no gateways",
+      "Unit coverage for blocked traffic, disabled internet gateways and incomplete visibility"
+    ],
+    "cloud_resources_created": false
   }
 }

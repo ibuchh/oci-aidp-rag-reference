@@ -21,6 +21,15 @@ Use a fresh deployment name and this checkout’s own state. Changing an existin
 
 This read-only command lists available VCNs across all READY subscribed regions. Add `--region` to inspect a single region. It writes no configuration or Terraform state.
 
+To include the existing internet, NAT and service gateways for each listed VCN:
+
+```bash
+./setup.sh --profile CUSTOMER_POC --region CUSTOMER_REGION --list-vcns --include-gateways
+```
+
+Interactive setup also shows these gateways after you select a VCN. Review lifecycle state, enabled or blocked flags, service CIDR labels and the route table references. An existing gateway only serves traffic that has an appropriate route and policy. A route table with an internet gateway next hop remains ineligible for the stack’s private subnets. The report flags compartments it could not inspect. Gateway discovery creates no gateways and changes no routes.
+
+
 ## Generate and review configuration
 
 ```bash

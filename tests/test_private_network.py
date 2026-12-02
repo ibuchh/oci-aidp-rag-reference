@@ -1,5 +1,7 @@
 """Exercise private input validation without contacting OCI."""
 import copy
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import sys
 import unittest
@@ -84,3 +86,42 @@ class PrivateNetwork(unittest.TestCase):
         self.assertCountEqual(vcns, [root_vcn, shared_vcn])
         self.assertEqual(skipped, ['Workloads'])
         self.assertIn('in Network', private_network.vcn_label(shared_vcn, compartments))
+
+
+    def test_gateway_inventory_shows_route_references_and_visibility_gaps(self):
+        vcn = {'id': self.vcn, 'display-name': 'Shared', 'compartment-id': self.owner}
+        compartments = {self.owner: 'Network', self.workload: 'Workloads'}
+        lifecycle = {'vcn-id': self.vcn, 'lifecycle-state': 'AVAILABLE'}
+        igw = dict(lifecycle, id='igw', **{'display-name': 'public', 'compartment-id': self.owner,
+                                          'is-enabled': False})
+        nat = dict(lifecycle, id='nat', **{'display-name': 'outbound', 'compartment-id': self.owner,
+                                          'block-traffic': True})
+        services = dict(lifecycle, id='sgw', services=[{'service-id': 'fra'}],
+                        **{'display-name': 'services', 'compartment-id': self.workload,
+                           'block-traffic': False})
+        table = dict(lifecycle, id='rt', **{'display-name': 'private routes', 'route-rules': [
+            {'network-entity-id': 'nat', 'destination': '0.0.0.0/0'},
+            {'network-entity-id': 'sgw', 'destination': 'all-fra-services'},
+        ]})
+        records = {('internet-gateway', self.owner): [igw], ('nat-gateway', self.owner): [
+            nat, dict(nat, id='different-vcn', **{'vcn-id': 'other'})],
+            ('service-gateway', self.workload): [services], ('route-table', self.owner): [table]}
+
+        def get(*args):
+            if args == ('network', 'service', 'list', '--all'):
+                return [{'id': 'fra', 'cidr-block': 'all-fra-services'}]
+            self.assertEqual(args[5:], ('--vcn-id', self.vcn, '--all'))
+            if (args[1], args[4]) == ('nat-gateway', self.workload):
+                raise RuntimeError('NotAuthorizedOrNotFound')
+            return records.get((args[1], args[4]), [])
+
+        with redirect_stdout(StringIO()) as output:
+            private_network.report_gateways(get, vcn, compartments)
+        report = output.getvalue()
+        self.assertIn('Internet gateway: public · AVAILABLE, disabled', report)
+        self.assertIn('NAT gateway: outbound · AVAILABLE, traffic blocked', report)
+        self.assertIn('Service gateway: services · AVAILABLE, traffic allowed · Workloads', report)
+        self.assertIn('Services: all-fra-services', report)
+        self.assertIn('Route table: private routes (rt): 0.0.0.0/0', report)
+        self.assertIn('nat-gateway in Workloads', report)
+        self.assertNotIn('different-vcn', report)

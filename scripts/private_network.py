@@ -5,6 +5,8 @@ from itertools import combinations
 from subprocess import TimeoutExpired
 
 ROLES = ('bastion', 'gpu', 'storage', 'monitoring', 'workspace')
+GATEWAYS = {'internet-gateway': 'Internet gateway', 'nat-gateway': 'NAT gateway',
+            'service-gateway': 'Service gateway'}
 
 
 def validate(settings):
@@ -69,26 +71,81 @@ def vcn_compartments(wizard, tenancy, compartments):
     return {tenancy: 'Tenancy root', **{item['id']: label(item) for item in active}}
 
 
+def network_inventory(get, kinds, compartments, vcn_id=None):
+    """List paginated network resources across the requested compartments."""
+    def list_scope(scope):
+        kind, compartment = scope
+        args = ('--vcn-id', vcn_id) if vcn_id else ()
+        try:
+            items = get('network', kind, 'list', '--compartment-id', compartment, *args, '--all')
+        except (RuntimeError, TimeoutExpired):
+            return kind, compartment, None
+        return kind, compartment, items
+
+    scopes = [(kind, compartment) for kind in kinds for compartment in compartments]
+    inventory = {kind: {} for kind in kinds}
+    skipped = []
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        for kind, compartment, items in workers.map(list_scope, scopes):
+            if items is None:
+                skipped.append((kind, compartments[compartment]))
+                continue
+            for item in items:
+                if item['lifecycle-state'] != 'TERMINATED' and (not vcn_id or item.get('vcn-id') == vcn_id):
+                    inventory[kind][item['id']] = item
+    return inventory, skipped
+
+
 def list_vcns(get, compartments):
     """List every available VCN in scope, retaining explicit gaps in IAM visibility."""
-    def in_compartment(compartment):
-        try:
-            items = get('network', 'vcn', 'list', '--compartment-id', compartment, '--all')
-        except (RuntimeError, TimeoutExpired):
-            return compartment, None
-        return compartment, items
+    inventory, skipped = network_inventory(get, ('vcn',), compartments)
+    vcns = [vcn for vcn in inventory['vcn'].values() if vcn['lifecycle-state'] == 'AVAILABLE']
+    return sorted(vcns, key=lambda v: (v['display-name'].casefold(), v['id'])), [name for _, name in skipped]
 
-    with ThreadPoolExecutor(max_workers=6) as workers:
-        results = list(workers.map(in_compartment, compartments))
-    vcns, skipped = {}, []
-    for compartment, items in results:
-        if items is None:
-            skipped.append(compartments[compartment])
-            continue
-        for vcn in items:
-            if vcn['lifecycle-state'] == 'AVAILABLE':
-                vcns[vcn['id']] = vcn
-    return sorted(vcns.values(), key=lambda v: (v['display-name'].casefold(), v['id'])), skipped
+
+def report_gateways(get, vcn, compartments):
+    """Print gateway controls and route references for the selected VCN."""
+    compartments = dict(compartments)
+    owner = vcn['compartment-id']
+    compartments.setdefault(owner, owner)
+    inventory, skipped = network_inventory(get, (*GATEWAYS, 'route-table'), compartments, vcn['id'])
+    services = {}
+    if inventory['service-gateway']:
+        try:
+            services = {item['id']: item['cidr-block'] for item in get('network', 'service', 'list', '--all')}
+        except (RuntimeError, TimeoutExpired):
+            print('  OCI service CIDR labels could not be resolved.')
+    print(f'  Gateways for {vcn["display-name"]}:')
+    for kind, label in GATEWAYS.items():
+        gateways = sorted(inventory[kind].values(), key=lambda item: (item.get('display-name') or '', item['id']))
+        if not gateways:
+            print(f'    {label}: none visible')
+        for gateway in gateways:
+            flags = [gateway['lifecycle-state']]
+            if gateway.get('is-enabled') is not None:
+                flags.append('enabled' if gateway['is-enabled'] else 'disabled')
+            if gateway.get('block-traffic') is not None:
+                flags.append('traffic blocked' if gateway['block-traffic'] else 'traffic allowed')
+            scope = compartments.get(gateway['compartment-id'], gateway['compartment-id'])
+            name = gateway.get('display-name') or '(unnamed)'
+            print(f'    {label}: {name} · {", ".join(flags)} · {scope} · {gateway["id"]}')
+            if kind == 'service-gateway':
+                labels = [services.get(item['service-id'], item['service-id']) for item in gateway.get('services', [])]
+                print(f'      Services: {", ".join(labels) or "none configured"}')
+            references = sorted(
+                f'{table.get("display-name") or "(unnamed)"} ({table["id"]}): '
+                f'{rule.get("destination") or rule.get("cidr-block")}'
+                for table in inventory['route-table'].values()
+                for rule in table.get('route-rules', [])
+                if rule.get('network-entity-id') == gateway['id']
+            )
+            if not references:
+                print('      Route tables: no visible references')
+            for reference in references:
+                print(f'      Route table: {reference}')
+    if skipped:
+        failed = ', '.join(f'{kind} in {name}' for kind, name in skipped)
+        print(f'    Gateway and route inventory is incomplete. OCI could not list: {failed}.')
 
 
 def vcn_label(vcn, compartments):
@@ -104,21 +161,23 @@ def report_skipped(region, skipped):
 
 def discover(wizard, api, cfg, *, network_compartment=None, vcn_id=None, compartments=None):
     get = api.get
+    if compartments is None:
+        identity = wizard.Discovery(cfg['oci_profile'], cfg['home_region'])
+        accessible = identity.get('iam', 'compartment', 'list', '--compartment-id', cfg['tenancy_id'],
+                                  '--compartment-id-in-subtree', 'true', '--access-level', 'ACCESSIBLE', '--all')
+        compartments = vcn_compartments(wizard, cfg['tenancy_id'], accessible)
     if vcn_id:
         vcn = get('network', 'vcn', 'get', '--vcn-id', vcn_id)
     else:
+        scope = compartments
         if network_compartment:
-            compartments = {network_compartment: (compartments or {}).get(network_compartment, network_compartment)}
-        elif compartments is None:
-            identity = wizard.Discovery(cfg['oci_profile'], cfg['home_region'])
-            accessible = identity.get('iam', 'compartment', 'list', '--compartment-id', cfg['tenancy_id'],
-                                      '--compartment-id-in-subtree', 'true', '--access-level', 'ACCESSIBLE', '--all')
-            compartments = vcn_compartments(wizard, cfg['tenancy_id'], accessible)
-        vcns, skipped = list_vcns(get, compartments)
+            scope = {network_compartment: compartments.get(network_compartment, network_compartment)}
+        vcns, skipped = list_vcns(get, scope)
         report_skipped(cfg['region'], skipped)
         vcn = wizard.choose(f'Existing VCN in {cfg["region"]}', vcns, lambda item: vcn_label(item, compartments))
     if network_compartment and vcn['compartment-id'] != network_compartment:
         raise ValueError('The VCN is outside the specified network compartment.')
+    report_gateways(get, vcn, compartments)
     cidrs = {role: wizard.ask(f'Network-approved {role} subnet CIDR') for role in ROLES}
     routes = {}
     default = None

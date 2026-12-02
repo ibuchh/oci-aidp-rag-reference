@@ -55,15 +55,18 @@ def configure(args):
     networks = private_network.vcn_compartments(discovery, tenancy, compartments)
     network_compartment = getattr(args, 'network_compartment_id', None)
     if list_only:
+        vcn_scope = networks
         if network_compartment:
-            networks = {network_compartment: networks.get(network_compartment, network_compartment)}
+            vcn_scope = {network_compartment: networks.get(network_compartment, network_compartment)}
         for item in [selected] if selected else ready:
             region = item['region-name']
             regional_api = discovery.Discovery(profile, region)
-            vcns, skipped = private_network.list_vcns(regional_api.get, networks)
+            vcns, skipped = private_network.list_vcns(regional_api.get, vcn_scope)
             print(f'{region}: {len(vcns)} available VCN(s)')
             for vcn in vcns:
                 print('  '+private_network.vcn_label(vcn, networks))
+                if getattr(args, 'include_gateways', False):
+                    private_network.report_gateways(regional_api.get, vcn, networks)
             private_network.report_skipped(region, skipped)
         return
     active = [c for c in compartments if c.get('lifecycle-state') == 'ACTIVE']
@@ -97,9 +100,13 @@ def main():
     parser.add_argument('--vcn-id', help='Optional explicit existing VCN OCID')
     parser.add_argument('--list-vcns', action='store_true',
                         help='Read-only inventory across all subscribed regions, or just --region if supplied')
+    parser.add_argument('--include-gateways', action='store_true',
+                        help='With --list-vcns, show each VCN’s gateways and route table references')
     parser.add_argument('--name',help='Default POC name for the remaining wizard')
     parser.add_argument('--config',type=Path,default=poc.ROOT/'poc-config.json')
     args=parser.parse_args()
+    if args.include_gateways and not args.list_vcns:
+        parser.error('--include-gateways requires --list-vcns')
     if args.list_vcns and args.vcn_id:
         parser.error('--list-vcns does not take --vcn-id')
     os.umask(0o077)

@@ -106,4 +106,21 @@ class CustomerSetup(unittest.TestCase):
         self.assertEqual(self.args.config.read_text(), 'preserve')
 
 
+    def test_read_only_inventory_can_include_gateways(self):
+        self.args.list_vcns = True
+        self.args.include_gateways = True
+        self.args.network_compartment_id = self.compartments[0]['id']
+        vcn = {'id': 'fixture-vcn', 'compartment-id': self.compartments[0]['id'],
+               'display-name': 'Shared', 'cidr-blocks': ['10.80.0.0/16']}
+        with patch.object(setup.private_network, 'list_vcns', return_value=([vcn], [])) as inventory, \
+             patch.object(setup.private_network, 'report_gateways') as report, \
+             patch('builtins.print'):
+            self.run_setup()
+        self.assertEqual(set(inventory.call_args.args[1]), {self.compartments[0]['id']})
+        self.assertEqual(report.call_args.args[1], vcn)
+        self.assertIn(self.profiles['TEAM']['tenancy'], report.call_args.args[2])
+        self.assertFalse(self.args.config.exists())
+        self.assertEqual(self.saved, [])
+
+
 if __name__=='__main__':unittest.main()
